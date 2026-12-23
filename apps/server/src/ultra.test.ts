@@ -1,0 +1,32 @@
+// @ts-nocheck -- throwaway e2e proof
+import * as FS from "node:fs"; import * as P from "node:path"; import { it } from "vite-plus/test";
+import { out, sleep } from "./e2eSrv.ts"; import * as D from "./e2eDesk.ts"; import * as K from "./e2eKit.ts"; import * as M from "./e2eMore.ts";
+const L = K.LABEL;
+it("Ultracode in the macOS desktop app", async () => {
+  D.os(); const [exe] = await Promise.all([K.claudeExe(), Promise.resolve().then(() => D.build(L))]); const root = K.tmp("ultra"), shop = K.repo(P.join(root, "shop"));
+  const api = await K.api({ plan: (said, res, tools) => { if (res.length) { out(`${L} tool answer ${JSON.stringify(res[0]).slice(0, 260)}`); return null; } const m = [...said.matchAll(/CALL (\w+) (\{.*\}) END/g)].at(-1); if (!m) return null; const t = tools.find((t) => t.name.endsWith(`__${m[1]}`)); if (!t) { out(`${L} no tool ${m[1]} among ${tools.length}`); return null; } return [t.name, JSON.parse(m[2])]; } });
+  const a = await D.launch(root, { providerInstances: K.claudeSettings(exe) }, { ...api.env(root), ...M.apiEnv(api.url) }); const { page } = a, q = M.db(a.home); page.setDefaultTimeout(12_000);
+  const rows = () => q("select json_extract(payload_json,'$.id') id, json_extract(payload_json,'$.title') t, json_extract(payload_json,'$.lineage.sideChat') sc, json_extract(payload_json,'$.modelSelection.model') m, json_extract(payload_json,'$.modelSelection.options') o from orchestration_v2_projection_threads order by json_extract(payload_json,'$.createdAt') desc");
+  const trigger = page.locator('[data-chat-provider-model-picker="true"]').or(page.getByRole("button", { name: /^(Claude |gpt-|GPT-)/ })).filter({ visible: true }).last(), toggle = page.getByRole("button", { name: "Ultracode", exact: true });
+  const openPicker = async () => { await trigger.click(); await toggle.waitFor(); await sleep(300); }, esc = async () => { await page.keyboard.press("Escape"); await sleep(400); }, newThread = async () => { await page.getByRole("button", { name: /^New thread/ }).filter({ visible: true }).first().click(); await sleep(1500); };
+  const show = async (n) => { await openPicker(); out(`${L} ${n}: Ultracode ${await toggle.getAttribute("aria-pressed")}, ${await trigger.getAttribute("aria-label")}`); await K.shot(page, n); await esc(); };
+  const send = async (t) => { const n = api.reqs.length; await K.say(page, t); await K.until(() => api.reqs.length > n, 30_000, `request for ${t.slice(0, 40)}`); await sleep(3000); };
+  const call = (label, name, input, title) => K.part(page, label, async () => { const known = new Set(rows().map((r) => r.id)), s0 = q("select count(*) n from scheduled_tasks")[0].n; await send(`CALL ${name} ${JSON.stringify(input)} END`); if (name === "schedule_task") { await K.until(() => q("select count(*) n from scheduled_tasks")[0].n > s0, 15_000, "task"); out(`${L} ${label}: ${JSON.stringify(q("select title,model_selection_json o from scheduled_tasks order by created_at desc limit 1")[0])}`); return; } const r = await K.until(() => rows().find((r) => !known.has(r.id)), 20_000, "new thread"); out(`${L} ${label}: "${r.t}" ${r.m} ${r.o}`); });
+  try {
+    K.must(a.home, ["project", "add", shop]); await a.onboarded(); await K.size(a, 1300, 850); await a.go("#/"); await newThread();
+    await K.part(page, "turn-on", async () => { await trigger.click(); await sleep(700); if (!(await toggle.isVisible())) { await page.getByText(/Claude Opus 5\.6/).first().click(); await sleep(600); if (!(await toggle.isVisible())) await openPicker(); } await page.getByRole("button", { name: "High", exact: true }).or(page.getByRole("option", { name: "High", exact: true })).or(page.getByRole("radio", { name: "High", exact: true })).first().click({ timeout: 3000 }).catch(() => out(`${L} no High control`)); if (!(await toggle.isVisible())) await openPicker(); if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click(); await sleep(400); await esc(); await show("first-thread"); await send("hello"); });
+    const first = rows()[0]; out(`${L} first thread saved ${first?.m} ${first?.o}`); await page.waitForTimeout(3000); const project = q("select project_id id from projection_projects limit 1")[0].id;
+    await call("create_threads", "create_threads", { threads: [{ title: "Created thread", prompt: "say hi" }] });
+    await call("create_threads asked", "create_threads", { threads: [{ title: "Created and asked", prompt: "say hi", target: { options: { ultracode: true } } }] });
+    await call("delegate_task", "delegate_task", { task: "child inherits", title: "Child task", mode: "wait", timeoutMs: 5000 });
+    await call("delegate_task asked", "delegate_task", { task: "child asked", title: "Child asked", mode: "wait", timeoutMs: 5000, target: { options: { ultracode: true } } });
+    await call("t3_thread_launch", "t3_thread_launch", { projectId: project, title: "Launched thread" });
+    await call("fork", "t3_thread_transfer", { action: "fork", threadId: first.id, title: "Forked thread" });
+    await call("schedule new thread", "schedule_task", { prompt: "tick", title: "New thread per run", schedule: { type: "interval", everyMs: 86400000 }, bindToCurrentThread: false });
+    await call("schedule bound", "schedule_task", { prompt: "tock", title: "Bound", schedule: { type: "interval", everyMs: 86400000 }, bindToCurrentThread: true });
+    await K.part(page, "back", async () => { await newThread(); await a.go(`#/${a.environmentId}/${first.id}`); await sleep(1500); await show("first-thread-again"); });
+    await K.part(page, "side", async () => { const known = new Set(rows().map((r) => r.id)); await K.say(page, "/side hello there"); const r = await K.until(() => rows().find((r) => !known.has(r.id)), 20_000, "side chat"); await sleep(2500); out(`${L} side chat: side ${!!r.sc} ${r.m} ${r.o}`); await K.shot(page, "side"); });
+    await K.part(page, "new", async () => { await newThread(); await show("next-new-thread"); await page.reload(); await sleep(3500); await show("next-new-thread-reload"); });
+    await K.part(page, "switch", async () => { await newThread(); await openPicker(); await toggle.click(); await sleep(300); await esc(); const pick = async (n) => { await trigger.click(); await sleep(600); await page.getByText(n).filter({ visible: true }).first().click(); await sleep(600); await esc(); out(`${L} switched: ${await trigger.getAttribute("aria-label")}`); }; await pick(/Claude Sonnet 5\.6/); await pick(/Claude Opus 5\.6/); });
+  } finally { await a.close(); api.close(); }
+}, 900_000);
