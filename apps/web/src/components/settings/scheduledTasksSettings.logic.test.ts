@@ -149,6 +149,23 @@ describe("fixed-time scheduled tasks", () => {
   });
 });
 
+describe("interval start times", () => {
+  it("sends null only for a start time the user cleared", () => {
+    const interval = { type: "interval", everyMs: 10_800_000 } as const;
+    const draft = taskToDraft({ ...legacyTask, schedule: { ...interval, startTime: "9:00" } });
+    expect(scheduleFromDraft(draft)).toEqual({ ...interval, startTime: "09:00" });
+    expect(scheduleFromDraft({ ...draft, startTime: "" })).toEqual({
+      ...interval,
+      startTime: null,
+    });
+    expect(scheduleFromDraft({ ...draft, intervalMinutes: "1441" })).toBeNull();
+    // An unset one is left out, so a time set elsewhere meanwhile is kept.
+    expect(scheduleFromDraft(taskToDraft({ ...legacyTask, schedule: interval }))).toStrictEqual(
+      interval,
+    );
+  });
+});
+
 describe("one-time scheduled tasks", () => {
   afterEach(() => vi.unstubAllEnvs());
 

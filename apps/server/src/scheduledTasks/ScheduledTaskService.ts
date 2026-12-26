@@ -16,6 +16,7 @@ import {
   OrchestrationV2ThreadReference,
 } from "@t3tools/contracts/orchestrationV2";
 import {
+  MAX_START_TIME_INTERVAL_MS,
   ScheduledTask,
   ScheduledTaskError,
   ScheduledTaskWebhookDeliveryId,
@@ -92,7 +93,7 @@ import {
   isSameSchedule,
   makeSlotCorrections,
   nextScheduledRunAt,
-  rezonedFixedTimeSlot,
+  rezonedSlot,
 } from "./Schedule.ts";
 import {
   redactHeaders,
@@ -432,6 +433,22 @@ function nextRunAfterRun(
       : DateTime.max(DateTime.setZone(startedAt.value, now.zone), now),
     intervalDueAt,
   );
+}
+
+/** Omitted keeps the stored start time, null clears it. */
+function intervalSchedule(
+  input: Extract<ScheduledTaskUpsertInput["schedule"], { type: "interval" }>,
+  existing: ScheduledTask["schedule"] | undefined,
+): ScheduledTask["schedule"] {
+  const startTime =
+    input.startTime === undefined && existing?.type === "interval"
+      ? existing.startTime
+      : input.startTime;
+  return {
+    type: "interval",
+    everyMs: input.everyMs,
+    ...(startTime == null ? {} : { startTime }),
+  };
 }
 
 /** An enabled one-time task with a past time would never run, so saving it is an error. */
@@ -2009,7 +2026,7 @@ export const layer = Layer.effect(
             row.last_run_at === null
               ? undefined
               : Option.getOrUndefined(DateTime.make(row.last_run_at)),
-          ) ?? rezonedFixedTimeSlot(schedule.value, saved.value, now);
+          ) ?? rezonedSlot(schedule.value, saved.value, now);
         if (slot === null) continue;
         yield* sql`
           UPDATE scheduled_tasks SET next_run_at = ${iso(slot)}, updated_at = ${iso(now)}
@@ -2443,7 +2460,19 @@ export const layer = Layer.effect(
             }
           : input.schedule.type === "once"
             ? { type: "once", runAt: iso(DateTime.makeUnsafe(input.schedule.runAt)) }
-            : input.schedule;
+            : input.schedule.type === "interval"
+              ? intervalSchedule(input.schedule, existingTask?.schedule)
+              : input.schedule;
+      if (
+        schedule.type === "interval" &&
+        schedule.startTime !== undefined &&
+        schedule.everyMs > MAX_START_TIME_INTERVAL_MS
+      ) {
+        return yield* taskError(
+          "An interval with a start time can be at most 24 hours. Shorten it or clear the start time.",
+          { taskId: id },
+        );
+      }
       const scheduleUnchanged =
         existingTask !== null &&
         existingTask.enabled === enabled &&
